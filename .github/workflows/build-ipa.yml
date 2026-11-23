@@ -9,71 +9,22 @@ permissions:
 jobs:
   build:
     runs-on: macos-15
-    timeout-minutes: 40
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
-      - name: Unpack source
-        run: |
-          rm -rf src _publish
-          mkdir -p src
-          unzip -q src.zip -d src
-          ls src
-
-      - name: Install XcodeGen
-        run: |
-          brew install xcodegen || brew upgrade xcodegen
-
-      - name: Build iOS 16.7 unsigned
-        working-directory: src
-        run: |
-          set -o pipefail
-          xcodegen generate
-          xcodebuild -project JiheDrive.xcodeproj -scheme JiheDrive -configuration Release -destination "generic/platform=iOS" -derivedDataPath build IPHONEOS_DEPLOYMENT_TARGET=16.7 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build 2>&1 | tee build.log
-
-      - name: Check MinimumOSVersion
-        if: always()
-        working-directory: src
-        run: |
-          APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -1)
-          if [ -n "$APP" ]; then /usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" "$APP/Info.plist"; else echo "NO APP"; fi
-
-      - name: Package IPA
-        working-directory: src
-        run: |
-          set -euo pipefail
-          APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "JiheDrive.app" | head -1)
-          rm -rf Payload JiheDrive-16.7-unsigned.ipa
-          mkdir -p Payload
-          cp -R "$APP" Payload/
-          zip -qry JiheDrive-16.7-unsigned.ipa Payload
-          ls -lh JiheDrive-16.7-unsigned.ipa
+      - name: Build and package
+        run: bash ci-build.sh
 
       - uses: actions/upload-artifact@v4
         with:
           name: JiheDrive-16.7-unsigned
-          path: src/JiheDrive-16.7-unsigned.ipa
+          path: JiheDrive-16.7-unsigned.ipa
           if-no-files-found: error
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: build-log
-          path: src/build.log
+          path: build.log
           if-no-files-found: ignore
-
-      - name: Publish sources to repo
-        if: success()
-        run: |
-          set -euo pipefail
-          rm -rf _publish
-          mkdir -p _publish
-          unzip -q src.zip -d _publish
-          rm -rf src src.zip
-          cp -R _publish/. .
-          rm -rf _publish
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
-          git commit -m "Publish iOS 16.7 sources" || true
-          git push
