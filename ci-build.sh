@@ -19,6 +19,7 @@ fi
 echo "== build =="
 cd src
 xcodegen generate
+echo "MIRROR_EXTENSION flags in pbxproj: $(grep -c MIRROR_EXTENSION JiheDrive.xcodeproj/project.pbxproj || true)"
 set +e
 xcodebuild -project JiheDrive.xcodeproj -scheme JiheDrive -configuration Release \
   -destination 'generic/platform=iOS' -derivedDataPath build \
@@ -27,6 +28,8 @@ xcodebuild -project JiheDrive.xcodeproj -scheme JiheDrive -configuration Release
   build 2>&1 | tee build.log
 XCODE_STATUS=$?
 set -e
+cp build.log "$ROOT/build.log" 2>/dev/null || true
+echo "xcodebuild exit status: $XCODE_STATUS"
 
 if [ "$XCODE_STATUS" -ne 0 ]; then
   echo "BUILD FAILED: xcodebuild exit $XCODE_STATUS"
