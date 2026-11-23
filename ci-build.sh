@@ -28,9 +28,16 @@ xcodebuild -project JiheDrive.xcodeproj -scheme JiheDrive -configuration Release
 XCODE_STATUS=$?
 set -e
 
+if [ "$XCODE_STATUS" -ne 0 ]; then
+  echo "BUILD FAILED: xcodebuild exit $XCODE_STATUS"
+  grep -E ": error: " build.log | head -40 || true
+  tail -60 build.log || true
+  exit 1
+fi
+
 APP="$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -1)"
 if [ -z "$APP" ]; then
-  echo "BUILD FAILED: no .app produced (xcodebuild exit $XCODE_STATUS)"
+  echo "BUILD FAILED: no .app produced"
   tail -60 build.log || true
   exit 1
 fi
