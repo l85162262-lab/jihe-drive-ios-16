@@ -109,18 +109,24 @@ final class CPVideoTranscoder {
             return nil
         }
 
-        encodeLock.lock()
         var session: VTCompressionSession?
-        var presentation = CMTime()
+        var force = forceKeyframe
+        let presentation = CMTime(seconds: now, preferredTimescale: 1_000)
         do {
-            session = try ensureEncoder()
             let scaled = try fittedBuffer(image)
-            var force = forceKeyframe
-            if encoderParamSets == nil { force = true }
-            presentation = CMTime(seconds: now, preferredTimescale: 1_000)
-            encodedResult = nil
+            encodeLock.lock()
+            do {
+                session = try ensureEncoder()
+                if encoderParamSets == nil { force = true }
+                encodedResult = nil
+            } catch {
+                encodeLock.unlock()
+                throw error
+            }
+            encodeLock.unlock()
+            let sessionValue = session!
             let status = VTCompressionSessionEncodeFrame(
-                session!,
+                sessionValue,
                 imageBuffer: scaled,
                 presentationTimeStamp: presentation,
                 duration: CMTime(value: 1, timescale: CMTimeScale(fps)),
@@ -132,20 +138,20 @@ final class CPVideoTranscoder {
             guard status == noErr else {
                 throw CPError.malformed("编码帧失败（\(status)）")
             }
-            VTCompressionSessionCompleteFrames(session!, untilPresentationTimeStamp: presentation)
+            // 不能持 encodeLock 调 CompleteFrames：输出回调 handleEncoded
+            // 也要拿这把锁，旧实现会互相等待，停止时 invalidateEncoder 再
+            // 等这把锁，主线程就被永久卡住。
+            VTCompressionSessionCompleteFrames(sessionValue, untilPresentationTimeStamp: presentation)
         } catch CPError.malformed(let message) {
             lastEncodeError = message
-            encodeLock.unlock()
             return nil // 帧丢弃类错误静默（编码器忙）
         } catch {
             lastEncodeError = error.localizedDescription
-            encodeLock.unlock()
             invalidateEncoder()
             lastCodecFailure = ProcessInfo.processInfo.systemUptime
             MirrorLogStore.append("重编码失败：\(error.localizedDescription)")
             return nil
         }
-        encodeLock.unlock()
 
         // 短轮询等待输出回调（回调线程自行持锁写结果）
         var result: Result<Data, Error>?

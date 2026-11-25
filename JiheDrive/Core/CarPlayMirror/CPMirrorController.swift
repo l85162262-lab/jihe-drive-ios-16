@@ -117,15 +117,21 @@ final class CPMirrorController: ObservableObject {
     private var currentConfiguration: CPInfo.Configuration?
     private var currentIdentity: CPAccessoryIdentity?
     private var startToken = UUID()
+    private var teardownInFlight = false
 
     // MARK: - 启动 / 停止
 
     /// 先起 RTSP 接收端；拿到实际监听端口后再发起 iAP2 引导（CarWithin 同款顺序）。
     /// castToZeeho = false 时完全不触碰极核链路，本地 CarPlay 独立运行。
     func start(dashboardIP: String, localIP: String, castToZeeho: Bool) {
+        if teardownInFlight {
+            appendLog("正在停止上一轮投屏，请稍后再启动")
+            return
+        }
         guard !phase.isRunning else { return }
         let token = UUID()
         startToken = token
+        frameHub.setActive(true)
         UIApplication.shared.isIdleTimerDisabled = true
         DispatchQueue.main.async { [weak self] in
             self?.logs.removeAll(keepingCapacity: true)
@@ -218,21 +224,29 @@ final class CPMirrorController: ObservableObject {
     }
 
     func stop() {
+        guard !teardownInFlight else { return }
+        teardownInFlight = true
         startToken = UUID()
         UIApplication.shared.isIdleTimerDisabled = false
-        keepAlive.stop()
+        appendLog("正在停止投屏…")
+        appendLog("停止前诊断：\(diagText)")
+
+        // 先把 UI/预览从运行态切出来，再拆底层。旧实现把 transport/编码器
+        // 拆除全部放在主线程，CarPlay 私有大端点和编码器锁一旦等待回调，
+        // 主线程就被卡住，表现是点“停止投屏”后整个界面冻死。
+        frameHub.setActive(false)
+        frameHub.resetAll()
+        videoBox.clear()
         feederTask?.cancel()
         feederTask = nil
-        bootstrap?.stop()
+
+        let oldBootstrap = bootstrap
+        let oldReceiver = receiver
+        let oldLink = zeehoLink
         bootstrap = nil
-        receiver?.stop()
         receiver = nil
-        zeehoLink?.stop()
         zeehoLink = nil
-        appendLog("停止前诊断：\(diagText)")
-        videoBox.clear()
-        frameHub.publish(.reset)
-        transcoder.invalidate()
+
         stateLock.lock()
         firstFrameSent = false
         stateLock.unlock()
@@ -240,13 +254,28 @@ final class CPMirrorController: ObservableObject {
         videoUnits = 0
         videoPictures = 0
         videoBytes = 0
+        sentFrames = 0
         currentConfiguration = nil
         currentIdentity = nil
         zeehoStatus = "未启用"
         if phase.isRunning {
             setPhase(.stopped(nil))
         }
-        appendLog("投屏已停止")
+
+        // 拆除放到后台串行：无论 CoreAccessories destroyEndpoint 或
+        // VTCompressionSessionInvalidate 内部等多久，主线程都能继续响应。
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            oldLink?.stop()
+            oldReceiver?.stop()
+            oldBootstrap?.stop()
+            self?.keepAlive.stop()
+            self?.transcoder.invalidate()
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.teardownInFlight = false
+                self.appendLog("投屏已停止")
+            }
+        }
     }
 
     /// 引导失败后重试（不重启接收端，画面/触控不中断）。

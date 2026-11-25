@@ -14,6 +14,8 @@ enum CPVideoFrameEvent {
 final class CPVideoFrameHub {
     private let lock = NSLock()
     private var sinks: [UUID: (CPVideoFrameEvent) -> Void] = [:]
+    private var acceptingFrames = true
+    private var generation = 0
 
     @discardableResult
     func subscribe(_ sink: @escaping (CPVideoFrameEvent) -> Void) -> UUID {
@@ -31,12 +33,48 @@ final class CPVideoFrameHub {
         lock.unlock()
     }
 
-    func publish(_ event: CPVideoFrameEvent) {
+    /// 停止/启动时切换。关闭后即使旧接收线程还在回调，也不再往主线程堆帧。
+    func setActive(_ active: Bool) {
         lock.lock()
+        acceptingFrames = active
+        generation &+= 1
+        lock.unlock()
+    }
+
+    /// 丢弃所有尚未执行的帧回调，并只把 reset 发给当前预览层。
+    func resetAll() {
+        lock.lock()
+        generation &+= 1
+        let resetGeneration = generation
         let current = Array(sinks.values)
         lock.unlock()
         guard !current.isEmpty else { return }
-        DispatchQueue.main.async {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let stillCurrent = self.generation == resetGeneration
+            self.lock.unlock()
+            guard stillCurrent else { return }
+            for sink in current { sink(.reset) }
+        }
+    }
+
+    func publish(_ event: CPVideoFrameEvent) {
+        lock.lock()
+        if case .frame(_, _) = event, !acceptingFrames {
+            lock.unlock()
+            return
+        }
+        let current = Array(sinks.values)
+        let eventGeneration = generation
+        lock.unlock()
+        guard !current.isEmpty else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let stillCurrent = self.generation == eventGeneration
+            self.lock.unlock()
+            guard stillCurrent else { return }
             for sink in current { sink(event) }
         }
     }
